@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Приложение для обработки данных</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container">
+        <h1>Приложение для обработки данных</h1>
+        <form id="dataForm" action="/process/" enctype="multipart/form-data" method="post">
+            <label>Выберите файлы Excel (.xlsx):</label>
+            <input name="files" type="file" multiple required>
+            <div id="filesError" class="error"></div>
+
+            <label>Выберите тип выгрузки данных:</label>
+            <select name="export_type" required>
+                <option value="">-- Выберите тип --</option>
+                <option value="1">Тип Приморская ТЭЦ</option>
+                <option value="2">Тип Ударная ТЭС</option>
+                <option value="3">Тип 3</option>
+                <option value="4">Тип 4</option>
+            </select>
+            <div id="exportTypeError" class="error"></div>
+
+            <div class="row">
+                <div class="col-50">
+                    <label>Начальное время:</label>
+                    <input type="datetime-local" name="start_time" required>
+                    <div id="startTimeError" class="error"></div>
+                </div>
+                <div class="col-50">
+                    <label>Конечное время:</label>
+                    <input type="datetime-local" name="end_time" required>
+                    <div id="endTimeError" class="error"></div>
+                </div>
+            </div>
+
+            <label>Временной шаг синхронизации:</label>
+            <input type="text" name="time_step" placeholder="Например, 1min, 5min, 1H" required>
+            <div id="timeStepError" class="error"></div>
+
+            <label>Выберите формат сохранения:</label>
+            <select name="output_format" required>
+                <option value="">-- Выберите формат --</option>
+                <option value="excel">Excel</option>
+                <option value="csv">CSV</option>
+                <option value="html">HTML (интерактивные графики)</option>
+            </select>
+            <div id="outputFormatError" class="error"></div>
+
+            <input type="submit" value="Обработать данные">
+        </form>
+    </div>
+
+    <!-- Включаем JavaScript для валидации форм -->
+    <script>
+        document.getElementById('dataForm').addEventListener('submit', function(event) {
+            let isValid = true;
+
+            // Очищаем предыдущие ошибки
+            document.querySelectorAll('.error').forEach(function(el) {
+                el.textContent = '';
+            });
+
+            // Проверяем файлы
+            const filesInput = document.querySelector('input[name="files"]');
+            if (filesInput.files.length === 0) {
+                isValid = false;
+                document.getElementById('filesError').textContent = 'Пожалуйста, выберите хотя бы один файл.';
+            }
+
+            // Проверяем export_type
+            const exportType = document.querySelector('select[name="export_type"]');
+            if (exportType.value === '') {
+                isValid = false;
+                document.getElementById('exportTypeError').textContent = 'Пожалуйста, выберите тип выгрузки данных.';
+            }
+
+            // Проверяем start_time и end_time
+            const startTime = document.querySelector('input[name="start_time"]').value;
+            const endTime = document.querySelector('input[name="end_time"]').value;
+            if (startTime === '') {
+                isValid = false;
+                document.getElementById('startTimeError').textContent = 'Пожалуйста, выберите начальное время.';
+            }
+            if (endTime === '') {
+                isValid = false;
+                document.getElementById('endTimeError').textContent = 'Пожалуйста, выберите конечное время.';
+            }
+            if (startTime !== '' && endTime !== '' && startTime >= endTime) {
+                isValid = false;
+                document.getElementById('endTimeError').textContent = 'Конечное время должно быть позже начального.';
+            }
+
+            // Проверяем time_step
+            const timeStep = document.querySelector('input[name="time_step"]').value.trim();
+            if (timeStep === '') {
+                isValid = false;
+                document.getElementById('timeStepError').textContent = 'Пожалуйста, введите временной шаг синхронизации.';
+            }
+
+            // Проверяем output_format
+            const outputFormat = document.querySelector('select[name="output_format"]');
+            if (outputFormat.value === '') {
+                isValid = false;
+                document.getElementById('outputFormatError').textContent = 'Пожалуйста, выберите формат сохранения.';
+            }
+
+            // Если форма не валидна, предотвращаем отправку
+            if (!isValid) {
+                event.preventDefault();
+            }
+        });
+    </script>
+</body>
+</html>
