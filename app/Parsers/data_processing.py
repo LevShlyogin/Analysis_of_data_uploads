@@ -1,11 +1,15 @@
 import os
+import traceback
+from datetime import datetime
 import pandas as pd
 import numpy as np
-from datetime import datetime
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.styles import numbers
+from sklearn.impute import KNNImputer
+import re
 import tkinter as tk
 from tkinter import filedialog
-from sklearn.impute import KNNImputer
-
 
 class DataSynchronizer:
     def __init__(self, folder_path, export_type, start_time, end_time, time_step):
@@ -23,24 +27,93 @@ class DataSynchronizer:
             for f in os.listdir(self.folder_path)
             if f.endswith('.xlsx') and not f.startswith('~$')
         ]
+
         df_list = []
-        for file in xlsx_files:
+        for file_path in xlsx_files:
             try:
-                temp_df = pd.read_excel(file, header=0)
-                if not temp_df.empty and temp_df.dropna(how='all').shape[1] != 0:
+                # Убираем read_only для обхода ошибок стилей
+                wb = load_workbook(filename=file_path, data_only=True)
+                sheet = wb.active
+
+                # Собираем заголовки
+                headers = []
+                for cell in sheet[1]:  # Первая строка - заголовки
+                    try:
+                        headers.append(self.clean_column_name(cell.value))
+                    except AttributeError:
+                        headers.append(f"column_{cell.column}")
+
+                # Собираем данные с обработкой ошибок
+                data = []
+                for row in sheet.iter_rows(min_row=2):
+                    row_data = []
+                    for cell in row:
+                        try:
+                            # Приоритеты обработки данных
+                            if cell.is_date:
+                                val = cell.value
+                            elif cell.data_type == 'n':
+                                val = cell.value
+                            else:
+                                val = str(cell.value).replace(',', '.')
+                                try:
+                                    val = float(val)
+                                except:
+                                    pass
+                            row_data.append(val)
+                        except Exception as cell_error:
+                            print(f"Ошибка в ячейке {cell.coordinate}: {str(cell_error)}")
+                            row_data.append(None)
+                    data.append(row_data)
+
+                temp_df = pd.DataFrame(data, columns=headers)
+
+                # Отладочная информация
+                print(f"Файл: {os.path.basename(file_path)}")
+                print(f"Загружено строк: {len(temp_df)}")
+                print(f"Столбцы: {temp_df.columns.tolist()}")
+
+                # Удаление пустых строк/столбцов
+                temp_df = temp_df.dropna(how='all').dropna(axis=1, how='all')
+
+                if not temp_df.empty:
                     df_list.append(temp_df)
+                    print(f"Добавлено данных: {temp_df.shape}")
                 else:
-                    print(f"Файл {file} пуст или содержит только NaN значения и будет пропущен.")
+                    print("Файл не содержит данных после очистки")
+
+                wb.close()
+
             except Exception as e:
-                print(f"Ошибка при чтении файла {file}: {e}")
+                print(f"Критическая ошибка при чтении {file_path}:")
+                print(traceback.format_exc())
+                continue
+
         if df_list:
             self.df = pd.concat(df_list, ignore_index=True)
-            print("Данные успешно считаны и объединены.")
+            print(f"Итоговый датафрейм: {self.df.shape}")
         else:
-            print("Не найдено файлов для обработки или возникли ошибки при чтении файлов.")
+            print("Все файлы пусты или содержат ошибки")
             self.df = pd.DataFrame()
 
+    @staticmethod
+    def clean_column_name(name):
+        """Очистка и стандартизация названий столбцов"""
+        if name is None:
+            return "unknown"
+
+        # Удаление специальных символов и лишних пробелов
+        name = re.sub(r'[^\w\s]', '', str(name).strip())
+        name = re.sub(r'\s+', ' ', name)
+        return name.lower().replace(' ', '_')
+
     def process_data(self):
+        # Проверяем что данные были успешно загружены
+        if self.df is None or self.df.empty:
+            print("Ошибка: Нет данных для обработки")
+            self.synchronized_df = pd.DataFrame()
+            return
+
         # Обработка данных в соответствии с типом выгрузки
         if self.export_type == '1':
             self.process_type1()
@@ -112,45 +185,80 @@ class DataSynchronizer:
 
     def process_type2(self):
         if self.df is None or self.df.empty:
-            print("Нет данных для обработки.")
+            print("Нет данных для обработки")
             return
 
-            # Создаем временной ряд на основе пользовательского ввода
+        # Создаем временной ряд
         time_range = pd.date_range(start=self.start_time, end=self.end_time, freq=self.time_step)
         self.synchronized_df = pd.DataFrame(index=time_range)
         self.synchronized_df.index.name = 'time'
 
-        # Получаем уникальные названия параметров без суффиксов
-        unique_params = set([col.split()[0] for col in self.df.columns if col.startswith("БЛ-")])
+        # Проверяем что количество столбцов кратно 3 (значение-качество-единицы + время)
+        if (len(self.df.columns) - 1) % 3 != 0:
+            print("Некорректная структура столбцов! Ожидается тройки: Значение-Качество-Единицы")
+            return
 
-        for param in unique_params:
-            # Находим все связанные столбцы для данного параметра
-            quality_col = f"{param} \"Качество\""
-            units_col = f"{param} \"Единицы\""
-            value_col = f"{param} \"Значение\""
+        # Первый столбец всегда время
+        time_col = self.df.columns[0]
 
-            if quality_col in self.df.columns:
-                del self.df[quality_col]  # Удаляем столбец "Качество"
+        # Обрабатываем тройки столбцов
+        for i in range(1, len(self.df.columns), 3):
+            try:
+                # Получаем триплет столбцов
+                value_col = self.df.columns[i]
+                quality_col = self.df.columns[i + 1] if i + 1 < len(self.df.columns) else None
+                unit_col = self.df.columns[i + 2] if i + 2 < len(self.df.columns) else None
 
-            if units_col in self.df.columns and value_col in self.df.columns:
-                units = self.df[units_col].iloc[0]  # Предполагаем, что единицы измерения одинаковы для всего столбца
-                new_col_name = f"{param} [{units}]"
+                # Извлекаем данные
+                units = self.df[unit_col].iloc[0] if unit_col else ''
+                qualities = self.df[quality_col].unique() if quality_col else []
 
-                # Преобразуем столбец значений в числовой формат
-                self.df[value_col] = pd.to_numeric(self.df[value_col], errors='coerce')
+                # Формируем имя параметра
+                param_name = value_col.replace("_значение", "").strip()
+                if units:
+                    param_name += f" [{units}]"
+                if qualities:
+                    param_name += f" {{{','.join(map(str, qualities))}}}"
 
-                # Переименовываем столбец значений и добавляем его в синхронизированный DataFrame
-                self.synchronized_df[new_col_name] = self.df[value_col]
+                # Обрабатываем временные данные
+                time_series = pd.to_datetime(self.df[time_col], errors='coerce')
+                value_series = pd.to_numeric(self.df[value_col], errors='coerce')
 
-                # Удаляем старые столбцы "Единицы" и "Значение"
-                del self.df[units_col]
-                del self.df[value_col]
+                # Создаем временный DataFrame
+                temp_df = pd.DataFrame({
+                    'time': time_series,
+                    'value': value_series
+                }).dropna(subset=['time', 'value'])
 
-        # Удаляем оставшиеся столбцы "Единицы" и "Качество", если такие есть
-        columns_to_drop = [col for col in self.df.columns if
-                           col.endswith("\"Единицы\"") or col.endswith("\"Качество\"")]
-        self.df.drop(columns=columns_to_drop, inplace=True)
+                if temp_df.empty:
+                    continue
 
+                # Обработка времени
+                temp_df['time'] = temp_df['time'].dt.round(self.time_step)
+                temp_df = temp_df.drop_duplicates('time', keep='first')
+
+                # Объединение данных
+                merged_df = pd.merge_asof(
+                    self.synchronized_df.reset_index().sort_values('time'),
+                    temp_df.sort_values('time'),
+                    on='time',
+                    direction='nearest',
+                    tolerance=pd.Timedelta(self.time_step)
+                ).set_index('time')
+
+                # Добавляем данные в результат
+                self.synchronized_df[param_name] = merged_df['value']
+
+            except Exception as e:
+                print(f"Ошибка обработки столбца {value_col}: {str(e)}")
+                continue
+
+        # Удаляем исходные столбцы качества и единиц
+        cols_to_drop = [c for c in self.df.columns if any(x in c.lower() for x in ['качество', 'единицы'])]
+        self.df.drop(columns=cols_to_drop, errors='ignore', inplace=True)
+
+        # Заполняем пропущенные значения
+        self.fill_missing_values()
         print("Обработка данных для Типа 2 завершена.")
 
     def process_type3(self):
@@ -163,46 +271,20 @@ class DataSynchronizer:
         print("Обработка данных для Типа 4 пока не реализована.")
         self.synchronized_df = self.df
 
-    # Метод synchronize_data больше не нужен, т.к. синхронизация происходит внутри process_type1
-
     def fill_missing_values(self):
         if self.synchronized_df is None or self.synchronized_df.empty:
-            print("Нет данных для заполнения пропущенных значений.")
+            print("Нет данных для заполнения пропусков")
             return
-
-        # Преобразуем все потенциально числовые столбцы в числовой тип данных (float)
-        for col in self.synchronized_df.columns:
-            self.synchronized_df[col] = pd.to_numeric(self.synchronized_df[col], errors='coerce')
 
         # Выбираем только числовые столбцы
-        numeric_cols = self.synchronized_df.select_dtypes(include=[np.number]).columns.tolist()
+        numeric_cols = self.synchronized_df.select_dtypes(include=[np.number]).columns
 
-        # Определяем столбцы, которые полностью состоят из NaN
-        cols_with_all_nan = [col for col in numeric_cols if self.synchronized_df[col].isna().all()]
-        cols_to_impute = [col for col in numeric_cols if col not in cols_with_all_nan]
-
-        if not cols_to_impute:
-            print("Нет числовых столбцов с данными для заполнения пропущенных значений.")
-            return
-
-        # Используем SimpleImputer для предварительного заполнения средними значениями
-        from sklearn.impute import SimpleImputer
-        simple_imputer = SimpleImputer(strategy='mean')
-        self.synchronized_df[cols_to_impute] = simple_imputer.fit_transform(self.synchronized_df[cols_to_impute])
-
-        # Проверяем, остались ли пропуски
-        missing_after_simple_imputer = self.synchronized_df[cols_to_impute].isna().sum()
-        print("Количество пропусков после SimpleImputer:")
-        print(missing_after_simple_imputer)
-
-        # Если после SimpleImputer остались пропуски, применяем KNNImputer
-        if self.synchronized_df[cols_to_impute].isna().sum().sum() > 0:
+        if not numeric_cols.empty:
+            print("Заполнение пропусков...")
             imputer = KNNImputer(n_neighbors=5)
-            self.synchronized_df[cols_to_impute] = imputer.fit_transform(self.synchronized_df[cols_to_impute])
-
-        # Проверка количества пропусков после KNNImputer
-        total_missing = self.synchronized_df[cols_to_impute].isna().sum().sum()
-        print(f"Общее количество пропусков после импьютации: {total_missing}")
+            self.synchronized_df[numeric_cols] = imputer.fit_transform(self.synchronized_df[numeric_cols])
+        else:
+            print("Нет числовых столбцов для заполнения пропусков")
 
 
 class SummaryTableGenerator:
@@ -215,13 +297,18 @@ class SummaryTableGenerator:
         for col in self.synchronized_df.columns:
             col_data = self.synchronized_df[col].dropna()
 
+            # Пропускаем столбцы с нечисловыми данными
+            if not pd.api.types.is_numeric_dtype(col_data):
+                print(f"Пропущен столбец '{col}', так как он содержит нечисловые данные.")
+                continue
+
             if col_data.empty:
                 continue
 
             avg_value = col_data.mean()
             max_value = col_data.max()
             min_value = col_data.min()
-            percent_deviation = ((max_value / min_value - 1)* 100) if min_value != 0 else None
+            percent_deviation = ((max_value / min_value - 1) * 100) if min_value != 0 else None
             start_value = col_data.iloc[0]
             end_value = col_data.iloc[-1]
             measurement_type = self.determine_measurement_type(col)

@@ -37,7 +37,15 @@
             </div>
 
             <label>Временной шаг синхронизации:</label>
-            <input type="text" name="time_step" placeholder="Например, 1min, 5min, 1H" required>
+            <select name="time_step" required>
+                <option value="">-- Выберите шаг --</option>
+                <option value="1s">1 секунда</option>
+                <option value="1min">1 минута</option>
+                <option value="5min">5 минут</option>
+                <option value="15min">15 минут</option>
+                <option value="1H">1 час</option>
+                <option value="1D">1 день</option>
+            </select>
             <div id="timeStepError" class="error"></div>
 
             <label>Выберите формат сохранения:</label>
@@ -98,6 +106,12 @@
             if (timeStep === '') {
                 isValid = false;
                 document.getElementById('timeStepError').textContent = 'Пожалуйста, введите временной шаг синхронизации.';
+            }
+
+            const timeStep = document.querySelector('select[name="time_step"]').value;
+            if (timeStep === '') {
+                isValid = false;
+                document.getElementById('timeStepError').textContent = 'Пожалуйста, выберите временной шаг.';
             }
 
             // Проверяем output_format
