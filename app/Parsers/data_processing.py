@@ -1,15 +1,14 @@
 import os
-import traceback
-from datetime import datetime
-import pandas as pd
-import numpy as np
-from openpyxl import load_workbook
-from openpyxl.utils import get_column_letter
-from openpyxl.styles import numbers
-from sklearn.impute import KNNImputer
 import re
+
 import tkinter as tk
+from datetime import datetime
 from tkinter import filedialog
+
+import numpy as np
+import pandas as pd
+from sklearn.impute import KNNImputer
+
 
 class DataSynchronizer:
     def __init__(self, folder_path, export_type, start_time, end_time, time_step):
@@ -25,75 +24,45 @@ class DataSynchronizer:
         xlsx_files = [
             os.path.join(self.folder_path, f)
             for f in os.listdir(self.folder_path)
-            if f.endswith('.xlsx') and not f.startswith('~$')
+            if f.endswith('.xlsx') or f.endswith('.XLSX') and not f.startswith('~$')
         ]
 
         df_list = []
         for file_path in xlsx_files:
             try:
-                # Убираем read_only для обхода ошибок стилей
-                wb = load_workbook(filename=file_path, data_only=True)
-                sheet = wb.active
+                # Чтение с обработкой ошибок типов данных
+                temp_df = pd.read_excel(
+                    file_path,
+                    header=0,
+                    dtype=str,
+                    na_filter=False,
+                    engine='openpyxl'
+                )
 
-                # Собираем заголовки
-                headers = []
-                for cell in sheet[1]:  # Первая строка - заголовки
-                    try:
-                        headers.append(self.clean_column_name(cell.value))
-                    except AttributeError:
-                        headers.append(f"column_{cell.column}")
+                # Принудительное преобразование названий столбцов в строки
+                temp_df.columns = [str(col) for col in temp_df.columns]
+                temp_df.columns = [self.clean_column_name(col) for col in temp_df.columns]
 
-                # Собираем данные с обработкой ошибок
-                data = []
-                for row in sheet.iter_rows(min_row=2):
-                    row_data = []
-                    for cell in row:
-                        try:
-                            # Приоритеты обработки данных
-                            if cell.is_date:
-                                val = cell.value
-                            elif cell.data_type == 'n':
-                                val = cell.value
-                            else:
-                                val = str(cell.value).replace(',', '.')
-                                try:
-                                    val = float(val)
-                                except:
-                                    pass
-                            row_data.append(val)
-                        except Exception as cell_error:
-                            print(f"Ошибка в ячейке {cell.coordinate}: {str(cell_error)}")
-                            row_data.append(None)
-                    data.append(row_data)
-
-                temp_df = pd.DataFrame(data, columns=headers)
-
-                # Отладочная информация
-                print(f"Файл: {os.path.basename(file_path)}")
-                print(f"Загружено строк: {len(temp_df)}")
-                print(f"Столбцы: {temp_df.columns.tolist()}")
-
-                # Удаление пустых строк/столбцов
+                # Удаление полностью пустых строк/столбцов
+                temp_df.replace('', np.nan, inplace=True)
                 temp_df = temp_df.dropna(how='all').dropna(axis=1, how='all')
 
                 if not temp_df.empty:
                     df_list.append(temp_df)
-                    print(f"Добавлено данных: {temp_df.shape}")
+                    print(f"Файл {os.path.basename(file_path)}: {temp_df.shape}")
                 else:
-                    print("Файл не содержит данных после очистки")
-
-                wb.close()
+                    print(f"Файл {os.path.basename(file_path)} пропущен (пуст)")
 
             except Exception as e:
-                print(f"Критическая ошибка при чтении {file_path}:")
-                print(traceback.format_exc())
+                print(f"Критическая ошибка чтения {file_path}: {str(e)}")
                 continue
 
         if df_list:
-            self.df = pd.concat(df_list, ignore_index=True)
-            print(f"Итоговый датафрейм: {self.df.shape}")
+            self.df = pd.concat(df_list, axis=0, ignore_index=True)
+            print(f"Объединенный DataFrame: {self.df.shape}")
+            print("Пример данных:\n", self.df.iloc[:2, :5])
         else:
-            print("Все файлы пусты или содержат ошибки")
+            print("Все файлы пусты")
             self.df = pd.DataFrame()
 
     @staticmethod
@@ -185,81 +154,77 @@ class DataSynchronizer:
 
     def process_type2(self):
         if self.df is None or self.df.empty:
-            print("Нет данных для обработки")
+            print("Ошибка: Нет данных для обработки")
             return
 
-        # Создаем временной ряд
-        time_range = pd.date_range(start=self.start_time, end=self.end_time, freq=self.time_step)
-        self.synchronized_df = pd.DataFrame(index=time_range)
-        self.synchronized_df.index.name = 'time'
+        try:
+            # Создаем временной ряд
+            time_range = pd.date_range(start=self.start_time, end=self.end_time, freq=self.time_step)
+            self.synchronized_df = pd.DataFrame(index=time_range)
+            self.synchronized_df.index.name = 'time'
 
-        # Проверяем что количество столбцов кратно 3 (значение-качество-единицы + время)
-        if (len(self.df.columns) - 1) % 3 != 0:
-            print("Некорректная структура столбцов! Ожидается тройки: Значение-Качество-Единицы")
-            return
+            # Первый столбец - время
+            time_series = pd.to_datetime(self.df.iloc[:, 0], errors='coerce')
 
-        # Первый столбец всегда время
-        time_col = self.df.columns[0]
+            # Обрабатываем триплеты с проверкой на пустые столбцы
+            for i in range(1, len(self.df.columns), 3):
+                try:
+                    value_col = self.df.columns[i]
+                    quality_col = self.df.columns[i + 1] if i + 1 < len(self.df.columns) else None
+                    unit_col = self.df.columns[i + 2] if i + 2 < len(self.df.columns) else None
 
-        # Обрабатываем тройки столбцов
-        for i in range(1, len(self.df.columns), 3):
-            try:
-                # Получаем триплет столбцов
-                value_col = self.df.columns[i]
-                quality_col = self.df.columns[i + 1] if i + 1 < len(self.df.columns) else None
-                unit_col = self.df.columns[i + 2] if i + 2 < len(self.df.columns) else None
+                    # Проверка пустых столбцов
+                    if unit_col is None or self.df[unit_col].isnull().all():
+                        units = "н/д"
+                        print(f"Предупреждение: Пустой столбец единиц для параметра {value_col}")
+                    else:
+                        units = self.df[unit_col].iloc[0] if not self.df[unit_col].empty else "н/д"
 
-                # Извлекаем данные
-                units = self.df[unit_col].iloc[0] if unit_col else ''
-                qualities = self.df[quality_col].unique() if quality_col else []
+                    # Обработка качества
+                    quality_values = []
+                    if quality_col and not self.df[quality_col].isnull().all():
+                        quality_values = self.df[quality_col].dropna().unique().tolist()
 
-                # Формируем имя параметра
-                param_name = value_col.replace("_значение", "").strip()
-                if units:
-                    param_name += f" [{units}]"
-                if qualities:
-                    param_name += f" {{{','.join(map(str, qualities))}}}"
+                    # Формируем название параметра
+                    base_name = value_col.split('_значение')[0].strip()
+                    param_name = base_name
 
-                # Обрабатываем временные данные
-                time_series = pd.to_datetime(self.df[time_col], errors='coerce')
-                value_series = pd.to_numeric(self.df[value_col], errors='coerce')
+                    if units and units != "н/д":
+                        param_name += f" [{units}]"
 
-                # Создаем временный DataFrame
-                temp_df = pd.DataFrame({
-                    'time': time_series,
-                    'value': value_series
-                }).dropna(subset=['time', 'value'])
+                    if quality_values:
+                        param_name += f" {{{','.join(map(str, quality_values))}}}"
 
-                if temp_df.empty:
+                    # Обрабатываем значения
+                    temp_df = pd.DataFrame({
+                        'time': time_series,
+                        'value': pd.to_numeric(self.df[value_col], errors='coerce')
+                    }).dropna(subset=['time', 'value'])
+
+                    if temp_df.empty:
+                        print(f"Пропуск параметра {base_name} - нет данных")
+                        continue
+
+                    # Объединение данных
+                    merged_df = pd.merge_asof(
+                        self.synchronized_df.reset_index().sort_values('time'),
+                        temp_df.sort_values('time'),
+                        on='time',
+                        direction='nearest'
+                    )
+
+                    self.synchronized_df[param_name] = merged_df['value'].values
+
+                except Exception as e:
+                    print(f"Ошибка обработки триплета {value_col}: {str(e)}")
                     continue
 
-                # Обработка времени
-                temp_df['time'] = temp_df['time'].dt.round(self.time_step)
-                temp_df = temp_df.drop_duplicates('time', keep='first')
+            # Фильтрация полностью пустых столбцов
+            self.synchronized_df = self.synchronized_df.dropna(how='all', axis=1)
 
-                # Объединение данных
-                merged_df = pd.merge_asof(
-                    self.synchronized_df.reset_index().sort_values('time'),
-                    temp_df.sort_values('time'),
-                    on='time',
-                    direction='nearest',
-                    tolerance=pd.Timedelta(self.time_step)
-                ).set_index('time')
-
-                # Добавляем данные в результат
-                self.synchronized_df[param_name] = merged_df['value']
-
-            except Exception as e:
-                print(f"Ошибка обработки столбца {value_col}: {str(e)}")
-                continue
-
-        # Удаляем исходные столбцы качества и единиц
-        cols_to_drop = [c for c in self.df.columns if any(x in c.lower() for x in ['качество', 'единицы'])]
-        self.df.drop(columns=cols_to_drop, errors='ignore', inplace=True)
-
-        # Заполняем пропущенные значения
-        self.fill_missing_values()
-        print("Обработка данных для Типа 2 завершена.")
+        except Exception as e:
+            print(f"Критическая ошибка: {str(e)}")
+            self.synchronized_df = pd.DataFrame()
 
     def process_type3(self):
         # Заглушка для обработки типа 3
@@ -293,36 +258,42 @@ class SummaryTableGenerator:
         self.summary_df = None
 
     def generate_summary_table(self):
+        if self.synchronized_df.empty:
+            print("Нет данных для генерации сводной таблицы")
+            self.summary_df = pd.DataFrame()
+            return
         summary_data = []
         for col in self.synchronized_df.columns:
-            col_data = self.synchronized_df[col].dropna()
+            try:
+                # Принудительное преобразование названия в строку
+                col_str = str(col)
+                col_data = self.synchronized_df[col].apply(pd.to_numeric, errors='coerce').dropna()
 
-            # Пропускаем столбцы с нечисловыми данными
-            if not pd.api.types.is_numeric_dtype(col_data):
-                print(f"Пропущен столбец '{col}', так как он содержит нечисловые данные.")
+                # Пропуск нечисловых столбцов
+                if col_data.empty:
+                    continue
+
+                avg_value = col_data.mean()
+                max_value = col_data.max()
+                min_value = col_data.min()
+                percent_deviation = ((max_value / min_value - 1) * 100) if min_value != 0 else None
+                start_value = col_data.iloc[0]
+                end_value = col_data.iloc[-1]
+                measurement_type = self.determine_measurement_type(col)
+
+                summary_data.append({
+                    'Параметр': col_str,
+                    'Среднее': avg_value,
+                    'Max': max_value,
+                    'Min': min_value,
+                    '% отклонения': percent_deviation,
+                    'Начальное значение': start_value,
+                    'Конечное значение': end_value,
+                    'Тип параметра': measurement_type
+                })
+            except Exception as e:
+                print(f"Ошибка обработки столбца {col}: {str(e)}")
                 continue
-
-            if col_data.empty:
-                continue
-
-            avg_value = col_data.mean()
-            max_value = col_data.max()
-            min_value = col_data.min()
-            percent_deviation = ((max_value / min_value - 1) * 100) if min_value != 0 else None
-            start_value = col_data.iloc[0]
-            end_value = col_data.iloc[-1]
-            measurement_type = self.determine_measurement_type(col)
-
-            summary_data.append({
-                'Параметр': col,
-                'Среднее': avg_value,
-                'Max': max_value,
-                'Min': min_value,
-                '% отклонения': percent_deviation,
-                'Начальное значение': start_value,
-                'Конечное значение': end_value,
-                'Тип параметра': measurement_type
-            })
 
         self.summary_df = pd.DataFrame(summary_data)
 
@@ -353,79 +324,97 @@ class PlotGenerator:
     def generate_plots(self):
         print("Генерация интерактивного графика...")
         import plotly.graph_objs as go
-
-        # Очистка названий столбцов
-        self.synchronized_df.columns = self.synchronized_df.columns.str.strip()
-        self.summary_df['Параметр'] = self.summary_df['Параметр'].str.strip()
-
-        # Вывод названий для проверки
-        print("Названия столбцов в synchronized_df:")
-        print(self.synchronized_df.columns.tolist())
-
-        print("Названия параметров в summary_df:")
-        print(self.summary_df['Параметр'].tolist())
-
-        # Создаем список для хранения всех следов (traces)
-        data = []
-        for col in self.synchronized_df.columns:
-            # Ищем соответствующий параметр в summary_df
-            stats = self.summary_df[self.summary_df['Параметр'] == col]
-            if stats.empty:
-                print(f"Предупреждение: Параметр '{col}' не найден в summary_df.")
-                continue
-            stats = stats.iloc[0]
-
-            avg_value = stats['Среднее']
-            max_value = stats['Max']
-            min_value = stats['Min']
-            percent_deviation = stats['% отклонения']
-
-            # Создаем trace для текущего параметра
-            trace = go.Scatter(
-                x=self.synchronized_df.index,
-                y=self.synchronized_df[col],
-                name=col,
-                mode='lines',
-                hovertemplate=(
-                    f'Время: {{x}}<br>'
-                    f'{col}: {{y}}<br>'
-                    f'Среднее: {avg_value:.2f}<br>'
-                    f'Макс: {max_value:.2f}<br>'
-                    f'Мин: {min_value:.2f}<br>'
-                    f'% отклонения: {percent_deviation:.2f}%<br>'
-                    '<extra></extra>'
-                )
-            )
-            data.append(trace)
-
-        # Проверяем, есть ли данные для отображения
-        if not data:
-            print("Нет данных для отображения на графике.")
+        if self.synchronized_df.empty or self.summary_df.empty:
+            print("Нет данных для построения графиков")
             return
 
-        # Создаем layout
-        layout = go.Layout(
-            title='Интерактивный график параметров',
-            xaxis=dict(title='Время'),
-            yaxis=dict(title='Значение'),
-            legend=dict(title='Параметры'),
-            hovermode='x unified'
-        )
+        try:
+            # Очистка и подготовка данных
+            self.synchronized_df.columns = self.synchronized_df.columns.str.strip()
+            self.summary_df['Параметр'] = self.summary_df['Параметр'].str.strip()
 
-        fig = go.Figure(data=data, layout=layout)
+            # Создание основного графика
+            data = []
+            for col in self.synchronized_df.columns:
+                stats = self.summary_df[self.summary_df['Параметр'] == col]
+                if stats.empty:
+                    continue
 
-        # Добавляем возможность скрывать/показывать графики через легенду
-        fig.update_layout(
-            legend=dict(
-                itemclick='toggle',  # Клик для переключения видимости
-                itemdoubleclick='toggleothers'  # Двойной клик для отображения только выбранного
+                stats = stats.iloc[0]
+
+                # Основной график параметра
+                trace = go.Scatter(
+                    x=self.synchronized_df.index,
+                    y=self.synchronized_df[col],
+                    name=col,
+                    mode='lines',
+                    hovertemplate=(
+                        f'<b>{col}</b><br>'
+                        'Время: %{x}<br>'
+                        'Значение: %{y}<extra></extra>'
+                    )
+                )
+                data.append(trace)
+
+                # Создание невидимых следов для статистики
+                for stat_type in ['Среднее', 'Max', 'Min']:
+                    data.append(go.Scatter(
+                        x=self.synchronized_df.index,
+                        y=[stats[stat_type]] * len(self.synchronized_df),
+                        name=f'{col} {stat_type}',
+                        visible=False,
+                        line=dict(dash='dash'),
+                        hoverinfo='none'
+                    ))
+
+            # Создание кнопок управления
+            buttons = [
+                dict(
+                    label="📈 Только графики",
+                    method="update",
+                    args=[{"visible": [True] * len(self.synchronized_df.columns) + [False] * (
+                                3 * len(self.synchronized_df.columns))}]
+                ),
+                dict(
+                    label="📊 Показать статистику",
+                    method="update",
+                    args=[{"visible": [True] * (4 * len(self.synchronized_df.columns))}]
+                )
+            ]
+
+            layout = go.Layout(
+                title='Интерактивный график параметров',
+                xaxis=dict(title='Время'),
+                yaxis=dict(title='Значение'),
+                legend=dict(title='Параметры'),
+                hovermode='x unified',
+                updatemenus=[dict(
+                    type="buttons",
+                    direction="right",
+                    x=1.0,
+                    xanchor="right",
+                    y=1.1,
+                    buttons=buttons
+                )]
             )
-        )
 
-        print("Сохранение графика в HTML файл...")
-        fig.write_html(self.save_path)
+            fig = go.Figure(data=data, layout=layout)
 
-        print("Интерактивный график успешно сохранен в HTML файл.")
+            # Настройка легенды
+            fig.update_layout(
+                legend=dict(
+                    itemclick='toggle',
+                    itemdoubleclick='toggleothers'
+                )
+            )
+
+            # Сохранение графика
+            fig.write_html(self.save_path)
+            print("График успешно сохранен")
+
+        except Exception as e:
+            print(f"Ошибка генерации графиков: {str(e)}")
+
 
 class Application:
     def __init__(self):
