@@ -315,6 +315,7 @@ class SummaryTableGenerator:
 
         return 'Неизвестно'
 
+
 class PlotGenerator:
     def __init__(self, synchronized_df, summary_df, save_path):
         self.synchronized_df = synchronized_df
