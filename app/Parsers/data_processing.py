@@ -297,6 +297,7 @@ class SummaryTableGenerator:
 
         self.summary_df = pd.DataFrame(summary_data)
 
+
     @staticmethod
     def determine_measurement_type(parameter_name):
         measurement_types = {
