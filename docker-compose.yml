@@ -3,7 +3,7 @@ version: '3'
 services:
   data-processor:
     build: .
-    container_name: data-processor
+    container_name: data-analysis
     ports:
       - "1490:1490"
     volumes:
