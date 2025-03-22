@@ -19,7 +19,7 @@ COPY templates/ templates/
 COPY static/ static/
 
 # Определяем порт (используем 8080 вместо 8000)
-EXPOSE 8080
+EXPOSE 1490
 
 # Запускаем приложение
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "1490"]

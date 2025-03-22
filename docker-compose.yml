@@ -5,7 +5,7 @@ services:
     build: .
     container_name: data-processor
     ports:
-      - "8080:8080"
+      - "1490:1490"
     volumes:
       - ./app:/app/app
       - ./static:/app/static
