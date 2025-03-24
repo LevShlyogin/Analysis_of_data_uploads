@@ -1,9 +1,12 @@
 import os
-import pandas as pd
-import numpy as np
-from datetime import datetime
+import re
+
 import tkinter as tk
+from datetime import datetime
 from tkinter import filedialog
+
+import numpy as np
+import pandas as pd
 from sklearn.impute import KNNImputer
 
 
@@ -21,26 +24,65 @@ class DataSynchronizer:
         xlsx_files = [
             os.path.join(self.folder_path, f)
             for f in os.listdir(self.folder_path)
-            if f.endswith('.xlsx') and not f.startswith('~$')
+            if f.endswith('.xlsx') or f.endswith('.XLSX') and not f.startswith('~$')
         ]
+
         df_list = []
-        for file in xlsx_files:
+        for file_path in xlsx_files:
             try:
-                temp_df = pd.read_excel(file, header=0)
-                if not temp_df.empty and temp_df.dropna(how='all').shape[1] != 0:
+                # Чтение с обработкой ошибок типов данных
+                temp_df = pd.read_excel(
+                    file_path,
+                    header=0,
+                    dtype=str,
+                    na_filter=False,
+                    engine='openpyxl'
+                )
+
+                # Принудительное преобразование названий столбцов в строки
+                temp_df.columns = [str(col) for col in temp_df.columns]
+                temp_df.columns = [self.clean_column_name(col) for col in temp_df.columns]
+
+                # Удаление полностью пустых строк/столбцов
+                temp_df.replace('', np.nan, inplace=True)
+                temp_df = temp_df.dropna(how='all').dropna(axis=1, how='all')
+
+                if not temp_df.empty:
                     df_list.append(temp_df)
+                    print(f"Файл {os.path.basename(file_path)}: {temp_df.shape}")
                 else:
-                    print(f"Файл {file} пуст или содержит только NaN значения и будет пропущен.")
+                    print(f"Файл {os.path.basename(file_path)} пропущен (пуст)")
+
             except Exception as e:
-                print(f"Ошибка при чтении файла {file}: {e}")
+                print(f"Критическая ошибка чтения {file_path}: {str(e)}")
+                continue
+
         if df_list:
-            self.df = pd.concat(df_list, ignore_index=True)
-            print("Данные успешно считаны и объединены.")
+            self.df = pd.concat(df_list, axis=0, ignore_index=True)
+            print(f"Объединенный DataFrame: {self.df.shape}")
+            print("Пример данных:\n", self.df.iloc[:2, :5])
         else:
-            print("Не найдено файлов для обработки или возникли ошибки при чтении файлов.")
+            print("Все файлы пусты")
             self.df = pd.DataFrame()
 
+    @staticmethod
+    def clean_column_name(name):
+        """Очистка и стандартизация названий столбцов"""
+        if name is None:
+            return "unknown"
+
+        # Удаление специальных символов и лишних пробелов
+        name = re.sub(r'[^\w\s]', '', str(name).strip())
+        name = re.sub(r'\s+', ' ', name)
+        return name.lower().replace(' ', '_')
+
     def process_data(self):
+        # Проверяем что данные были успешно загружены
+        if self.df is None or self.df.empty:
+            print("Ошибка: Нет данных для обработки")
+            self.synchronized_df = pd.DataFrame()
+            return
+
         # Обработка данных в соответствии с типом выгрузки
         if self.export_type == '1':
             self.process_type1()
@@ -112,97 +154,170 @@ class DataSynchronizer:
 
     def process_type2(self):
         if self.df is None or self.df.empty:
-            print("Нет данных для обработки.")
+            print("Ошибка: Нет данных для обработки")
             return
 
-            # Создаем временной ряд на основе пользовательского ввода
-        time_range = pd.date_range(start=self.start_time, end=self.end_time, freq=self.time_step)
-        self.synchronized_df = pd.DataFrame(index=time_range)
-        self.synchronized_df.index.name = 'time'
+        try:
+            # Создаем временной ряд
+            time_range = pd.date_range(start=self.start_time, end=self.end_time, freq=self.time_step)
+            self.synchronized_df = pd.DataFrame(index=time_range)
+            self.synchronized_df.index.name = 'time'
 
-        # Получаем уникальные названия параметров без суффиксов
-        unique_params = set([col.split()[0] for col in self.df.columns if col.startswith("БЛ-")])
+            # Первый столбец - время
+            time_series = pd.to_datetime(self.df.iloc[:, 0], errors='coerce')
 
-        for param in unique_params:
-            # Находим все связанные столбцы для данного параметра
-            quality_col = f"{param} \"Качество\""
-            units_col = f"{param} \"Единицы\""
-            value_col = f"{param} \"Значение\""
+            # Обрабатываем триплеты с проверкой на пустые столбцы
+            for i in range(1, len(self.df.columns), 3):
+                try:
+                    value_col = self.df.columns[i]
+                    quality_col = self.df.columns[i + 1] if i + 1 < len(self.df.columns) else None
+                    unit_col = self.df.columns[i + 2] if i + 2 < len(self.df.columns) else None
 
-            if quality_col in self.df.columns:
-                del self.df[quality_col]  # Удаляем столбец "Качество"
+                    # Проверка пустых столбцов
+                    if unit_col is None or self.df[unit_col].isnull().all():
+                        units = "н/д"
+                        print(f"Предупреждение: Пустой столбец единиц для параметра {value_col}")
+                    else:
+                        units = self.df[unit_col].iloc[0] if not self.df[unit_col].empty else "н/д"
 
-            if units_col in self.df.columns and value_col in self.df.columns:
-                units = self.df[units_col].iloc[0]  # Предполагаем, что единицы измерения одинаковы для всего столбца
-                new_col_name = f"{param} [{units}]"
+                    # Обработка качества
+                    quality_values = []
+                    if quality_col and not self.df[quality_col].isnull().all():
+                        quality_values = self.df[quality_col].dropna().unique().tolist()
 
-                # Преобразуем столбец значений в числовой формат
-                self.df[value_col] = pd.to_numeric(self.df[value_col], errors='coerce')
+                    # Формируем название параметра
+                    base_name = value_col.split('_значение')[0].strip()
+                    param_name = base_name
 
-                # Переименовываем столбец значений и добавляем его в синхронизированный DataFrame
-                self.synchronized_df[new_col_name] = self.df[value_col]
+                    if units and units != "н/д":
+                        param_name += f" [{units}]"
 
-                # Удаляем старые столбцы "Единицы" и "Значение"
-                del self.df[units_col]
-                del self.df[value_col]
+                    if quality_values:
+                        param_name += f" {{{','.join(map(str, quality_values))}}}"
 
-        # Удаляем оставшиеся столбцы "Единицы" и "Качество", если такие есть
-        columns_to_drop = [col for col in self.df.columns if
-                           col.endswith("\"Единицы\"") or col.endswith("\"Качество\"")]
-        self.df.drop(columns=columns_to_drop, inplace=True)
+                    # Обрабатываем значения
+                    temp_df = pd.DataFrame({
+                        'time': time_series,
+                        'value': pd.to_numeric(self.df[value_col], errors='coerce')
+                    }).dropna(subset=['time', 'value'])
 
-        print("Обработка данных для Типа 2 завершена.")
+                    if temp_df.empty:
+                        print(f"Пропуск параметра {base_name} - нет данных")
+                        continue
+
+                    # Объединение данных
+                    merged_df = pd.merge_asof(
+                        self.synchronized_df.reset_index().sort_values('time'),
+                        temp_df.sort_values('time'),
+                        on='time',
+                        direction='nearest'
+                    )
+
+                    self.synchronized_df[param_name] = merged_df['value'].values
+
+                except Exception as e:
+                    print(f"Ошибка обработки триплета {value_col}: {str(e)}")
+                    continue
+
+            # Фильтрация полностью пустых столбцов
+            self.synchronized_df = self.synchronized_df.dropna(how='all', axis=1)
+
+        except Exception as e:
+            print(f"Критическая ошибка: {str(e)}")
+            self.synchronized_df = pd.DataFrame()
 
     def process_type3(self):
-        # Заглушка для обработки типа 3
-        print("Обработка данных для Типа 3 пока не реализована.")
-        self.synchronized_df = self.df
+        """Универсальный тип обработки данных"""
+        if self.df is None or self.df.empty:
+            print("Ошибка: Нет данных для обработки")
+            self.synchronized_df = pd.DataFrame()
+            return
+
+        try:
+            # Очистка и стандартизация названий столбцов
+            self.df.columns = [self.clean_column_name(col) for col in self.df.columns]
+
+            # Обработка первого столбца как даты и времени
+            if len(self.df.columns) < 1:
+                print("Ошибка: Отсутствует столбец даты и времени.")
+                return
+
+            date_time_col = self.df.columns[0]
+            # Попытка преобразовать столбец в datetime
+            self.df[date_time_col] = pd.to_datetime(self.df[date_time_col], errors='coerce')
+
+            # Удалить строки с непреобразованными датами
+            self.df = self.df.dropna(subset=[date_time_col])
+
+            # Проверить, если у нас есть более одного столбца
+            if len(self.df.columns) < 2:
+                print("Предупреждение: Нет данных для обработки.")
+                self.synchronized_df = self.df[[date_time_col]]
+                return
+
+            # Установка индекса по дате и времени
+            self.df.set_index(date_time_col, inplace=True)
+
+            # Обработка числовых столбцов
+            # Убедитесь, что всеcli_datatyped определены как числовые
+            for col in self.df.columns:
+                if not pd.api.types.is_numeric_dtype(self.df[col]):
+                    try:
+                        # Попытка преобразовать столбец в числа
+                        self.df[col] = pd.to_numeric(self.df[col], errors='coerce')
+                    except:
+                        pass  # Если не удалось, оставляем как есть
+
+            # Проверить, есть ли числовые данные
+            numeric_columns = [col for col in self.df.columns if pd.api.types.is_numeric_dtype(self.df[col])]
+
+            if not numeric_columns:
+                print("Ошибка: Нет числовых столбцов для обработки.")
+                self.synchronized_df = pd.DataFrame()
+                return
+
+            # Замена всех нечисловых значений на 0
+            self.df[numeric_columns] = self.df[numeric_columns].fillna(0)
+
+            # Добавить обработанные данные в synchronized_df
+            self.synchronized_df = self.df.copy()
+
+            # Извлечение уникальных временных меток в заданном диапазоне
+            start_datetime = pd.to_datetime(self.start_time)
+            end_datetime = pd.to_datetime(self.end_time)
+            time_range = pd.date_range(start_datetime, end_datetime, freq=self.time_step)
+
+            # Пересечение с existing timestamps
+            common_indices = self.synchronized_df.index.intersection(time_range)
+            if not common_indices.empty:
+                self.synchronized_df = self.synchronized_df.loc[common_indices].sort_index()
+            else:
+                print("Предупреждение: Нет данных в заданном временном диапазоне.")
+                self.synchronized_df = pd.DataFrame()
+
+        except Exception as e:
+            print(f"Ошибка при обработке универсального типа: {str(e)}")
+            self.synchronized_df = pd.DataFrame()
 
     def process_type4(self):
         # Заглушка для обработки типа 4
         print("Обработка данных для Типа 4 пока не реализована.")
         self.synchronized_df = self.df
 
-    # Метод synchronize_data больше не нужен, т.к. синхронизация происходит внутри process_type1
-
     def fill_missing_values(self):
         if self.synchronized_df is None or self.synchronized_df.empty:
-            print("Нет данных для заполнения пропущенных значений.")
+            print("Нет данных для заполнения пропусков")
             return
-
-        # Преобразуем все потенциально числовые столбцы в числовой тип данных (float)
-        for col in self.synchronized_df.columns:
-            self.synchronized_df[col] = pd.to_numeric(self.synchronized_df[col], errors='coerce')
 
         # Выбираем только числовые столбцы
-        numeric_cols = self.synchronized_df.select_dtypes(include=[np.number]).columns.tolist()
+        numeric_cols = self.synchronized_df.select_dtypes(include=[np.number]).columns
 
-        # Определяем столбцы, которые полностью состоят из NaN
-        cols_with_all_nan = [col for col in numeric_cols if self.synchronized_df[col].isna().all()]
-        cols_to_impute = [col for col in numeric_cols if col not in cols_with_all_nan]
-
-        if not cols_to_impute:
-            print("Нет числовых столбцов с данными для заполнения пропущенных значений.")
-            return
-
-        # Используем SimpleImputer для предварительного заполнения средними значениями
-        from sklearn.impute import SimpleImputer
-        simple_imputer = SimpleImputer(strategy='mean')
-        self.synchronized_df[cols_to_impute] = simple_imputer.fit_transform(self.synchronized_df[cols_to_impute])
-
-        # Проверяем, остались ли пропуски
-        missing_after_simple_imputer = self.synchronized_df[cols_to_impute].isna().sum()
-        print("Количество пропусков после SimpleImputer:")
-        print(missing_after_simple_imputer)
-
-        # Если после SimpleImputer остались пропуски, применяем KNNImputer
-        if self.synchronized_df[cols_to_impute].isna().sum().sum() > 0:
+        if not numeric_cols.empty:
+            print("Заполнение пропусков...")
             imputer = KNNImputer(n_neighbors=5)
-            self.synchronized_df[cols_to_impute] = imputer.fit_transform(self.synchronized_df[cols_to_impute])
-
-        # Проверка количества пропусков после KNNImputer
-        total_missing = self.synchronized_df[cols_to_impute].isna().sum().sum()
-        print(f"Общее количество пропусков после импьютации: {total_missing}")
+            self.synchronized_df[numeric_cols] = imputer.fit_transform(self.synchronized_df[numeric_cols])
+        else:
+            print("Нет числовых столбцов для заполнения пропусков")
 
 
 class SummaryTableGenerator:
@@ -211,31 +326,42 @@ class SummaryTableGenerator:
         self.summary_df = None
 
     def generate_summary_table(self):
+        if self.synchronized_df.empty:
+            print("Нет данных для генерации сводной таблицы")
+            self.summary_df = pd.DataFrame()
+            return
         summary_data = []
         for col in self.synchronized_df.columns:
-            col_data = self.synchronized_df[col].dropna()
+            try:
+                # Принудительное преобразование названия в строку
+                col_str = str(col)
+                col_data = self.synchronized_df[col].apply(pd.to_numeric, errors='coerce').dropna()
 
-            if col_data.empty:
+                # Пропуск нечисловых столбцов
+                if col_data.empty:
+                    continue
+
+                avg_value = col_data.mean()
+                max_value = col_data.max()
+                min_value = col_data.min()
+                percent_deviation = ((max_value / min_value - 1) * 100) if min_value != 0 else None
+                start_value = col_data.iloc[0]
+                end_value = col_data.iloc[-1]
+                measurement_type = self.determine_measurement_type(col)
+
+                summary_data.append({
+                    'Параметр': col_str,
+                    'Среднее': avg_value,
+                    'Max': max_value,
+                    'Min': min_value,
+                    '% отклонения': percent_deviation,
+                    'Начальное значение': start_value,
+                    'Конечное значение': end_value,
+                    'Тип параметра': measurement_type
+                })
+            except Exception as e:
+                print(f"Ошибка обработки столбца {col}: {str(e)}")
                 continue
-
-            avg_value = col_data.mean()
-            max_value = col_data.max()
-            min_value = col_data.min()
-            percent_deviation = ((max_value / min_value - 1)* 100) if min_value != 0 else None
-            start_value = col_data.iloc[0]
-            end_value = col_data.iloc[-1]
-            measurement_type = self.determine_measurement_type(col)
-
-            summary_data.append({
-                'Параметр': col,
-                'Среднее': avg_value,
-                'Max': max_value,
-                'Min': min_value,
-                '% отклонения': percent_deviation,
-                'Начальное значение': start_value,
-                'Конечное значение': end_value,
-                'Тип параметра': measurement_type
-            })
 
         self.summary_df = pd.DataFrame(summary_data)
 
@@ -257,6 +383,7 @@ class SummaryTableGenerator:
 
         return 'Неизвестно'
 
+
 class PlotGenerator:
     def __init__(self, synchronized_df, summary_df, save_path):
         self.synchronized_df = synchronized_df
@@ -266,79 +393,97 @@ class PlotGenerator:
     def generate_plots(self):
         print("Генерация интерактивного графика...")
         import plotly.graph_objs as go
-
-        # Очистка названий столбцов
-        self.synchronized_df.columns = self.synchronized_df.columns.str.strip()
-        self.summary_df['Параметр'] = self.summary_df['Параметр'].str.strip()
-
-        # Вывод названий для проверки
-        print("Названия столбцов в synchronized_df:")
-        print(self.synchronized_df.columns.tolist())
-
-        print("Названия параметров в summary_df:")
-        print(self.summary_df['Параметр'].tolist())
-
-        # Создаем список для хранения всех следов (traces)
-        data = []
-        for col in self.synchronized_df.columns:
-            # Ищем соответствующий параметр в summary_df
-            stats = self.summary_df[self.summary_df['Параметр'] == col]
-            if stats.empty:
-                print(f"Предупреждение: Параметр '{col}' не найден в summary_df.")
-                continue
-            stats = stats.iloc[0]
-
-            avg_value = stats['Среднее']
-            max_value = stats['Max']
-            min_value = stats['Min']
-            percent_deviation = stats['% отклонения']
-
-            # Создаем trace для текущего параметра
-            trace = go.Scatter(
-                x=self.synchronized_df.index,
-                y=self.synchronized_df[col],
-                name=col,
-                mode='lines',
-                hovertemplate=(
-                    f'Время: {{x}}<br>'
-                    f'{col}: {{y}}<br>'
-                    f'Среднее: {avg_value:.2f}<br>'
-                    f'Макс: {max_value:.2f}<br>'
-                    f'Мин: {min_value:.2f}<br>'
-                    f'% отклонения: {percent_deviation:.2f}%<br>'
-                    '<extra></extra>'
-                )
-            )
-            data.append(trace)
-
-        # Проверяем, есть ли данные для отображения
-        if not data:
-            print("Нет данных для отображения на графике.")
+        if self.synchronized_df.empty or self.summary_df.empty:
+            print("Нет данных для построения графиков")
             return
 
-        # Создаем layout
-        layout = go.Layout(
-            title='Интерактивный график параметров',
-            xaxis=dict(title='Время'),
-            yaxis=dict(title='Значение'),
-            legend=dict(title='Параметры'),
-            hovermode='x unified'
-        )
+        try:
+            # Очистка и подготовка данных
+            self.synchronized_df.columns = self.synchronized_df.columns.str.strip()
+            self.summary_df['Параметр'] = self.summary_df['Параметр'].str.strip()
 
-        fig = go.Figure(data=data, layout=layout)
+            # Создание основного графика
+            data = []
+            for col in self.synchronized_df.columns:
+                stats = self.summary_df[self.summary_df['Параметр'] == col]
+                if stats.empty:
+                    continue
 
-        # Добавляем возможность скрывать/показывать графики через легенду
-        fig.update_layout(
-            legend=dict(
-                itemclick='toggle',  # Клик для переключения видимости
-                itemdoubleclick='toggleothers'  # Двойной клик для отображения только выбранного
+                stats = stats.iloc[0]
+
+                # Основной график параметра
+                trace = go.Scatter(
+                    x=self.synchronized_df.index,
+                    y=self.synchronized_df[col],
+                    name=col,
+                    mode='lines',
+                    hovertemplate=(
+                        f'<b>{col}</b><br>'
+                        'Время: %{x}<br>'
+                        'Значение: %{y}<extra></extra>'
+                    )
+                )
+                data.append(trace)
+
+                # Создание невидимых следов для статистики
+                for stat_type in ['Среднее', 'Max', 'Min']:
+                    data.append(go.Scatter(
+                        x=self.synchronized_df.index,
+                        y=[stats[stat_type]] * len(self.synchronized_df),
+                        name=f'{col} {stat_type}',
+                        visible=False,
+                        line=dict(dash='dash'),
+                        hoverinfo='none'
+                    ))
+
+            # Создание кнопок управления
+            buttons = [
+                dict(
+                    label="📈 Только графики",
+                    method="update",
+                    args=[{"visible": [True] * len(self.synchronized_df.columns) + [False] * (
+                            3 * len(self.synchronized_df.columns))}]
+                ),
+                dict(
+                    label="📊 Показать статистику",
+                    method="update",
+                    args=[{"visible": [True] * (4 * len(self.synchronized_df.columns))}]
+                )
+            ]
+
+            layout = go.Layout(
+                title='Интерактивный график параметров',
+                xaxis=dict(title='Время'),
+                yaxis=dict(title='Значение'),
+                legend=dict(title='Параметры'),
+                hovermode='x unified',
+                updatemenus=[dict(
+                    type="buttons",
+                    direction="right",
+                    x=1.0,
+                    xanchor="right",
+                    y=1.1,
+                    buttons=buttons
+                )]
             )
-        )
 
-        print("Сохранение графика в HTML файл...")
-        fig.write_html(self.save_path)
+            fig = go.Figure(data=data, layout=layout)
 
-        print("Интерактивный график успешно сохранен в HTML файл.")
+            # Настройка легенды
+            fig.update_layout(
+                legend=dict(
+                    itemclick='toggle',
+                    itemdoubleclick='toggleothers'
+                )
+            )
+
+            # Сохранение графика
+            fig.write_html(self.save_path)
+            print("График успешно сохранен")
+
+        except Exception as e:
+            print(f"Ошибка генерации графиков: {str(e)}")
+
 
 class Application:
     def __init__(self):
@@ -482,9 +627,11 @@ class Application:
 
     def save_to_html(self):
         print("Начало генерации интерактивных графиков...")
-        plot_generator = PlotGenerator(self.data_synchronizer.synchronized_df, self.summary_generator.summary_df, self.save_path)
+        plot_generator = PlotGenerator(self.data_synchronizer.synchronized_df, self.summary_generator.summary_df,
+                                       self.save_path)
         plot_generator.generate_plots()
         print("Интерактивные графики успешно сохранены в HTML файл.")
+
 
 if __name__ == "__main__":
     app = Application()

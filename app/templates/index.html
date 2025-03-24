@@ -18,7 +18,7 @@
                 <option value="">-- Выберите тип --</option>
                 <option value="1">Тип Приморская ТЭЦ</option>
                 <option value="2">Тип Ударная ТЭС</option>
-                <option value="3">Тип 3</option>
+                <option value="3">Тип 3 Универсальный</option>
                 <option value="4">Тип 4</option>
             </select>
             <div id="exportTypeError" class="error"></div>
@@ -37,7 +37,16 @@
             </div>
 
             <label>Временной шаг синхронизации:</label>
-            <input type="text" name="time_step" placeholder="Например, 1min, 5min, 1H" required>
+            <select name="time_step" required>
+                <option value="">-- Выберите шаг --</option>
+                <option value="1S">1 секунда</option>
+                <option value="1min">1 минута</option>
+                <option value="5min">5 минут</option>
+                <option value="15min">15 минут</option>
+                <option value="30min">30 минут</option>
+                <option value="1H">1 час</option>
+                <option value="1D">1 день</option>
+            </select>
             <div id="timeStepError" class="error"></div>
 
             <label>Выберите формат сохранения:</label>

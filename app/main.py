@@ -41,6 +41,17 @@ async def process_data(
     time_step: str = Form(...),
     output_format: str = Form(...),
 ):
+    # Проверка типа выгрузки
+    if export_type not in {'1', '2', '3', '4', '5'}:
+        return templates.TemplateResponse("error.html",
+                                          {"request": request,
+                                           "message": "Недопустимый тип выгрузки."})
+
+    # Проверка корректности шага синхронизации
+    allowed_steps = {'1S', '1min', '5min', '15min', '30min', '1H', '1D'}
+    if time_step not in allowed_steps:
+        return templates.TemplateResponse("error.html", {"request": request, "message": "Недопустимый временной шаг."})
+
     # Создаем временные директории для текущего запроса
     temp_dir = tempfile.mkdtemp()
     output_dir = tempfile.mkdtemp()
