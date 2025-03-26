@@ -16,7 +16,6 @@ RUN mkdir -p static/css static/js templates
 
 # Копируем шаблоны и статические файлы
 COPY templates/ templates/
-COPY static/ static/
 
 # Определяем порт (используем 8080 вместо 8000)
 EXPOSE 1490
