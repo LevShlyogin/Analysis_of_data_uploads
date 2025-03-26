@@ -6,3 +6,4 @@ plotly
 numpy
 scikit-learn
 tk
+openpyxl
